@@ -9,7 +9,7 @@ Each month is published as a release (`month-YYYY-MM`) with:
 | --- | --- |
 | `YYYY-MM-a139.tar` | every AW139 (ICAO type `A139`) trace worldwide, one gzip JSONL file per day |
 | `YYYY-MM-heli-nswact.tar` | every helicopter (ADS-B category A7) or AW139 trace that enters New South Wales / ACT |
-| `YYYY-MM-coverage.tar` | per-day all-traffic coverage grid over NSW/ACT (5 km cells, 4 altitude bands; see `scripts/extract.py`) |
+| `YYYY-MM-coverage.tar` | per-day all-traffic coverage grid over NSW/ACT (5 km cells, 4 bands of height above the ground; see `scripts/extract.py`) |
 | `YYYY-MM-stats.json` | counts and timings per day |
 
 Trace lines are readsb `trace_full` JSON; the point format is documented in
@@ -20,6 +20,13 @@ Trace lines are readsb `trace_full` JSON; the point format is documented in
 `queue.txt` lists months to extract. Every 3 hours (and on any push to it) the `Extract month` workflow takes the first
 month without a release, streams each day's ~3.3 GB archive (never stored), runs `scripts/extract.py` on up to 4 days at
 a time and publishes the release. Missing days are listed in the release notes.
+
+## Ground heights
+
+`scripts/nswact-ground.bin.gz` is a 0.01° (about 1 km) grid of ground height in feet over NSW/ACT, sampled from
+[AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (terrarium, zoom 10), which are built from SRTM,
+GMTED, ETOPO1 and other public sources ([attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md)).
+Heights above ground use each aircraft's GPS height where it sends one, otherwise its pressure altitude.
 
 ## Licence and credit
 

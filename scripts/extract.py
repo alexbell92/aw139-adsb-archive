@@ -12,18 +12,37 @@ Usage: extract.py DAY(YYYY-MM-DD) OUT_DIR
 """
 import gzip, io, json, math, os, re, sys, tarfile, time, urllib.request
 
-EXTRACT_VERSION = 2  # bump when outputs change; the workflow re-extracts months published by an older version
+EXTRACT_VERSION = 3  # bump when outputs change; the workflow re-extracts months published by an older version
 UA = {"User-Agent": "aw139-adsb-archive/1.0 (+https://github.com/alexbell92/aw139-adsb-archive)"}
 # NSW + ACT bounding box (a little generous at the edges)
 LAT0, LAT1, LON0, LON1 = -37.6, -28.0, 140.9, 154.0
 CELL = 0.05  # degrees, about 5 km
-BANDS = [(-10**6, 1000), (1000, 3000), (3000, 10000), (10000, 10**6)]  # ft, barometric
+BANDS = [(-10**6, 1000), (1000, 3000), (3000, 10000), (10000, 10**6)]  # ft above the ground (GPS height where sent)
 GAP = 60.0   # seconds without a position counts as a gap
 grid_note = ("cells key 'iy,ix,band': iy=floor((lat-LAT0)/CELL), ix=floor((lon-LON0)/CELL), band index into BANDS. "
              "Values [points, aircraft, adsb_points, mlat_points, gap_starts, gap_ends, missed]. A gap is 60 s to 1 h with no "
              "position while airborne at both ends (so landings are excluded); gap_starts counts the last point before it, "
              "gap_ends the first point after it, and missed counts aircraft that crossed the cell unseen during a gap "
              "(straight line between the two points, height interpolated). Coverage = aircraft / (aircraft + missed).")
+
+def load_ground():
+    """NSW/ACT ground height grid (ft, 0.01 deg) built from AWS Terrain Tiles; see nswact-ground.bin.gz header."""
+    import array
+    with gzip.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "nswact-ground.bin.gz"), "rb") as f:
+        n = int.from_bytes(f.read(4), "little"); hdr = json.loads(f.read(n)); a = array.array("h"); a.frombytes(f.read())
+    if sys.byteorder != "little": a.byteswap()
+    return hdr, a
+GROUND_HDR, GROUND = load_ground()
+def ground_ft(lat, lon):
+    h = GROUND_HDR
+    iy, ix = int((lat - h["lat0"]) / h["step"]), int((lon - h["lon0"]) / h["step"])
+    if 0 <= iy < h["ny"] and 0 <= ix < h["nx"]: return GROUND[iy * h["nx"] + ix]
+    return 0
+def agl(p):
+    """Height above ground (ft) of a trace point: GPS height where sent, else pressure altitude."""
+    if p[3] == "ground": return 0
+    alt = p[10] if len(p) > 10 and isinstance(p[10], (int, float)) else p[3]
+    return alt - ground_ft(p[1], p[2])
 
 def get(url, timeout=300):
     return urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout)
@@ -85,7 +104,7 @@ def add_coverage(grid, trace):
     for i, p in enumerate(pts):
         lat, lon, alt = p[1], p[2], p[3]
         ground = alt == "ground"
-        a = 0 if ground else alt
+        a = agl(p)
         if inbox(lat, lon):
             key = cell_key(lat, lon, a)
             bump(grid, key, 0)
@@ -100,15 +119,19 @@ def add_coverage(grid, trace):
         # A coverage gap: no position for over a minute while airborne at both ends (so not a landing), under an hour.
         if not (GAP < dt < 3600) or ground or q[3] == "ground": continue
         if inbox(lat, lon): bump(grid, cell_key(lat, lon, a), 4)
-        if inbox(q[1], q[2]): bump(grid, cell_key(q[1], q[2], q[3]), 5)
+        qa = agl(q)
+        if inbox(q[1], q[2]): bump(grid, cell_key(q[1], q[2], qa), 5)
         # Cells the aircraft crossed unseen: walk the straight line every ~2 km, height interpolated.
         km = math.hypot((q[1] - lat) * 111, (q[2] - lon) * 111 * math.cos(math.radians(lat)))
         n = max(1, int(km / 2))
         if km / max(dt, 1) * 3600 > 1000: continue  # implausible jump (bad position), skip
         for k in range(1, n):
             f = k / n
-            la, lo, al = lat + (q[1] - lat) * f, lon + (q[2] - lon) * f, a + (q[3] - a) * f
+            la, lo = lat + (q[1] - lat) * f, lon + (q[2] - lon) * f
             if not inbox(la, lo): continue
+            # interpolate the height above sea level, then take off the ground under this point
+            msl = (a + ground_ft(lat, lon)) + ((qa + ground_ft(q[1], q[2])) - (a + ground_ft(lat, lon))) * f
+            al = msl - ground_ft(la, lo)
             key = cell_key(la, lo, al)
             if key not in missed and key not in seen: missed.add(key); bump(grid, key, 6)
 
@@ -152,7 +175,7 @@ def main():
         p = os.path.join(out, sub, day + ".jsonl.gz")
         os.replace(p + ".part", p)
     with gzip.open(os.path.join(out, "coverage", day + ".json.gz"), "wt") as f:
-        json.dump({"day": day, "lat0": LAT0, "lon0": LON0, "cell": CELL, "bands_ft": BANDS, "gap_s": GAP,
+        json.dump({"day": day, "lat0": LAT0, "lon0": LON0, "cell": CELL, "bands_ft": BANDS, "bands_ref": "agl", "gap_s": GAP,
                    "note": grid_note, "cells": grid}, f, separators=(",", ":"))
     stats["download_mb"] = round(parts.bytes / 2**20)
     stats["seconds"] = round(time.time() - t0)

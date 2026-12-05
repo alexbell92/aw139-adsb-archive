@@ -1,3 +1,8 @@
 # Months to extract, one per line (YYYY-MM), newest first. The workflow does the first one without a release.
 # Edited by Claude as the analysis decides whether going further back still helps.
 2026-11
+2026-10
+2026-09
+2026-08
+2026-07
+2026-06

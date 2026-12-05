@@ -19,9 +19,10 @@ CELL = 0.05  # degrees, about 5 km
 BANDS = [(-10**6, 1000), (1000, 3000), (3000, 10000), (10000, 10**6)]  # ft, barometric
 GAP = 60.0   # seconds without a position counts as a gap
 grid_note = ("cells key 'iy,ix,band': iy=floor((lat-LAT0)/CELL), ix=floor((lon-LON0)/CELL), band index into BANDS. "
-             "Values [points, aircraft, adsb_points, mlat_points, gap_starts, gap_ends]. A gap is >60 s with no position "
-             "while airborne, where the aircraft is airborne again when it reappears (so landings are excluded); "
-             "gap_starts counts the last point before it, gap_ends the first point after it.")
+             "Values [points, aircraft, adsb_points, mlat_points, gap_starts, gap_ends, missed]. A gap is 60 s to 1 h with no "
+             "position while airborne at both ends (so landings are excluded); gap_starts counts the last point before it, "
+             "gap_ends the first point after it, and missed counts aircraft that crossed the cell unseen during a gap "
+             "(straight line between the two points, height interpolated). Coverage = aircraft / (aircraft + missed).")
 
 def get(url, timeout=300):
     return urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout)
@@ -68,34 +69,47 @@ def category(trace):
             return p[8]["category"]
     return None
 
+def cell_key(lat, lon, alt):
+    return f"{math.floor((lat-LAT0)/CELL)},{math.floor((lon-LON0)/CELL)},{band(alt)}"
+
+def bump(grid, key, i):
+    c = grid.get(key)
+    if c is None: c = grid[key] = [0, 0, 0, 0, 0, 0, 0]
+    c[i] += 1
+
 def add_coverage(grid, trace):
     """trace points: [secs, lat, lon, alt|'ground'|None, gs, track, flags, vrate, detail|None, source, ...]"""
-    seen = set()
-    pts = [p for p in trace if p[1] is not None and p[2] is not None]
+    seen, missed = set(), set()
+    pts = [p for p in trace if p[1] is not None and p[2] is not None and p[3] is not None]
     for i, p in enumerate(pts):
         lat, lon, alt = p[1], p[2], p[3]
-        if not inbox(lat, lon) or alt is None: continue
         ground = alt == "ground"
         a = 0 if ground else alt
-        key = f"{math.floor((lat-LAT0)/CELL)},{math.floor((lon-LON0)/CELL)},{band(a)}"
-        c = grid.get(key)
-        if c is None: c = grid[key] = [0, 0, 0, 0, 0, 0]
-        c[0] += 1
-        if key not in seen: seen.add(key); c[1] += 1
-        src = p[9] if len(p) > 9 else ""
-        if isinstance(src, str):
-            if src.startswith("adsb"): c[2] += 1
-            elif src == "mlat": c[3] += 1
-        # gaps while airborne at both ends (a landing out of coverage is not a coverage gap... mostly)
-        if i + 1 < len(pts):
-            q = pts[i + 1]
-            if q[0] - p[0] > GAP and not ground and q[3] not in (None, "ground") and (q[0] - p[0]) < 3600:
-                c[4] += 1
-                if inbox(q[1], q[2]) and q[3] is not None:
-                    k2 = f"{math.floor((q[1]-LAT0)/CELL)},{math.floor((q[2]-LON0)/CELL)},{band(q[3])}"
-                    c2 = grid.get(k2)
-                    if c2 is None: c2 = grid[k2] = [0, 0, 0, 0, 0, 0]
-                    c2[5] += 1
+        if inbox(lat, lon):
+            key = cell_key(lat, lon, a)
+            bump(grid, key, 0)
+            if key not in seen: seen.add(key); bump(grid, key, 1)
+            src = p[9] if len(p) > 9 else ""
+            if isinstance(src, str):
+                if src.startswith("adsb"): bump(grid, key, 2)
+                elif src == "mlat": bump(grid, key, 3)
+        if i + 1 >= len(pts): continue
+        q = pts[i + 1]
+        dt = q[0] - p[0]
+        # A coverage gap: no position for over a minute while airborne at both ends (so not a landing), under an hour.
+        if not (GAP < dt < 3600) or ground or q[3] == "ground": continue
+        if inbox(lat, lon): bump(grid, cell_key(lat, lon, a), 4)
+        if inbox(q[1], q[2]): bump(grid, cell_key(q[1], q[2], q[3]), 5)
+        # Cells the aircraft crossed unseen: walk the straight line every ~2 km, height interpolated.
+        km = math.hypot((q[1] - lat) * 111, (q[2] - lon) * 111 * math.cos(math.radians(lat)))
+        n = max(1, int(km / 2))
+        if km / max(dt, 1) * 3600 > 1000: continue  # implausible jump (bad position), skip
+        for k in range(1, n):
+            f = k / n
+            la, lo, al = lat + (q[1] - lat) * f, lon + (q[2] - lon) * f, a + (q[3] - a) * f
+            if not inbox(la, lo): continue
+            key = cell_key(la, lo, al)
+            if key not in missed and key not in seen: missed.add(key); bump(grid, key, 6)
 
 def main():
     day, out = sys.argv[1], sys.argv[2]

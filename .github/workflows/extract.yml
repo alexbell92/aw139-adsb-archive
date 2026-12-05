@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths: [queue.txt, scripts/**, .github/workflows/extract.yml]
   schedule:
-    - cron: "17 */3 * * *"   # every 3 hours: picks up the next queued month, if any
+    - cron: "17 * * * *"   # hourly: picks up the next queued month (or missing days), if any
   workflow_dispatch:
 
 concurrency:

@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Extract one day of adsb.lol globe_history into small, analysis-ready files.
+
+Source: adsb.lol globe_history (https://github.com/adsblol/globe_history_2026), ODbL 1.0.
+The day's archive (~3.3 GB, all traffic worldwide) is streamed and never stored. Outputs, in OUT/:
+  a139/DAY.jsonl.gz        every AW139 (type A139) trace worldwide, one readsb trace_full JSON per line
+  heli-nswact/DAY.jsonl.gz every rotorcraft (category A7) or AW139 trace with a point inside NSW/ACT
+  coverage/DAY.json.gz     all-traffic coverage grid over NSW/ACT (see grid_note below)
+  stats/DAY.json           counts and timings
+Python 3.8+, standard library only.
+Usage: extract.py DAY(YYYY-MM-DD) OUT_DIR
+"""
+import gzip, io, json, math, os, re, sys, tarfile, time, urllib.request
+
+UA = {"User-Agent": "aw139-adsb-archive/1.0 (+https://github.com/alexbell92/aw139-adsb-archive)"}
+# NSW + ACT bounding box (a little generous at the edges)
+LAT0, LAT1, LON0, LON1 = -37.6, -28.0, 140.9, 154.0
+CELL = 0.05  # degrees, about 5 km
+BANDS = [(-10**6, 1000), (1000, 3000), (3000, 10000), (10000, 10**6)]  # ft, barometric
+GAP = 60.0   # seconds without a position counts as a gap
+grid_note = ("cells key 'iy,ix,band': iy=floor((lat-LAT0)/CELL), ix=floor((lon-LON0)/CELL), band index into BANDS. "
+             "Values [points, aircraft, adsb_points, mlat_points, gap_starts, gap_ends]. A gap is >60 s with no position "
+             "while airborne, where the aircraft is airborne again when it reappears (so landings are excluded); "
+             "gap_starts counts the last point before it, gap_ends the first point after it.")
+
+def get(url, timeout=300):
+    return urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout)
+
+def release_urls(day):
+    y = day[:4]
+    text = get(f"https://raw.githubusercontent.com/adsblol/globe_history_{y}/main/PREFERRED_RELEASES.txt", 60).read().decode()
+    tag = "v" + day.replace("-", ".") + "-planes-readsb-"
+    for line in text.split():
+        if tag in line:
+            return line.split(",")
+    # the first days of a year can sit in the previous year's repo
+    text = get(f"https://raw.githubusercontent.com/adsblol/globe_history_{int(y)+1}/main/PREFERRED_RELEASES.txt", 60).read().decode()
+    for line in text.split():
+        if tag in line:
+            return line.split(",")
+    raise SystemExit(f"no release for {day}")
+
+class Parts(io.RawIOBase):
+    def __init__(self, urls):
+        self.urls, self.cur, self.bytes = list(urls), None, 0
+    def readable(self): return True
+    def readinto(self, b):
+        while True:
+            if self.cur is None:
+                if not self.urls: return 0
+                self.cur = get(self.urls.pop(0))
+            n = self.cur.readinto(b)
+            if n:
+                self.bytes += n; return n
+            self.cur.close(); self.cur = None
+
+def inbox(lat, lon):
+    return LAT0 <= lat < LAT1 and LON0 <= lon < LON1
+
+def band(alt):
+    for i, (a, b) in enumerate(BANDS):
+        if a <= alt < b: return i
+    return len(BANDS) - 1
+
+def category(trace):
+    for p in trace:
+        if len(p) > 8 and isinstance(p[8], dict) and p[8].get("category"):
+            return p[8]["category"]
+    return None
+
+def add_coverage(grid, trace):
+    """trace points: [secs, lat, lon, alt|'ground'|None, gs, track, flags, vrate, detail|None, source, ...]"""
+    seen = set()
+    pts = [p for p in trace if p[1] is not None and p[2] is not None]
+    for i, p in enumerate(pts):
+        lat, lon, alt = p[1], p[2], p[3]
+        if not inbox(lat, lon) or alt is None: continue
+        ground = alt == "ground"
+        a = 0 if ground else alt
+        key = f"{math.floor((lat-LAT0)/CELL)},{math.floor((lon-LON0)/CELL)},{band(a)}"
+        c = grid.get(key)
+        if c is None: c = grid[key] = [0, 0, 0, 0, 0, 0]
+        c[0] += 1
+        if key not in seen: seen.add(key); c[1] += 1
+        src = p[9] if len(p) > 9 else ""
+        if isinstance(src, str):
+            if src.startswith("adsb"): c[2] += 1
+            elif src == "mlat": c[3] += 1
+        # gaps while airborne at both ends (a landing out of coverage is not a coverage gap... mostly)
+        if i + 1 < len(pts):
+            q = pts[i + 1]
+            if q[0] - p[0] > GAP and not ground and q[3] not in (None, "ground") and (q[0] - p[0]) < 3600:
+                c[4] += 1
+                if inbox(q[1], q[2]) and q[3] is not None:
+                    k2 = f"{math.floor((q[1]-LAT0)/CELL)},{math.floor((q[2]-LON0)/CELL)},{band(q[3])}"
+                    c2 = grid.get(k2)
+                    if c2 is None: c2 = grid[k2] = [0, 0, 0, 0, 0, 0]
+                    c2[5] += 1
+
+def main():
+    day, out = sys.argv[1], sys.argv[2]
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", day): raise SystemExit("DAY must be YYYY-MM-DD")
+    for d in ("a139", "heli-nswact", "coverage", "stats"): os.makedirs(os.path.join(out, d), exist_ok=True)
+    urls = release_urls(day)
+    t0 = time.time()
+    parts = Parts(urls)
+    stats = {"day": day, "release": urls[0].rsplit("/", 1)[-1].rsplit(".tar", 1)[0], "traces": 0, "a139": 0,
+             "a139_au": 0, "heli_nswact": 0, "in_nswact": 0}
+    grid = {}
+    wa = gzip.open(os.path.join(out, "a139", day + ".jsonl.gz.part"), "wt", encoding="utf-8")
+    wh = gzip.open(os.path.join(out, "heli-nswact", day + ".jsonl.gz.part"), "wt", encoding="utf-8")
+    with tarfile.open(fileobj=io.BufferedReader(parts, 1 << 20), mode="r|*") as tar:
+        for m in tar:
+            if not m.isfile() or "trace_full_" not in m.name: continue
+            raw = tar.extractfile(m).read()
+            try: d = json.loads(gzip.decompress(raw))
+            except OSError: d = json.loads(raw)
+            stats["traces"] += 1
+            tr = d.get("trace") or []
+            is139 = d.get("t") == "A139"
+            line = None
+            if is139:
+                line = json.dumps(d, separators=(",", ":"))
+                wa.write(line + "\n"); stats["a139"] += 1
+                if str(d.get("icao", "")).startswith("7c"): stats["a139_au"] += 1
+            if any(p[1] is not None and p[2] is not None and inbox(p[1], p[2]) for p in tr):
+                stats["in_nswact"] += 1
+                add_coverage(grid, tr)
+                if is139 or category(tr) == "A7":
+                    wh.write((line or json.dumps(d, separators=(",", ":"))) + "\n"); stats["heli_nswact"] += 1
+    wa.close(); wh.close()
+    for sub in ("a139", "heli-nswact"):
+        p = os.path.join(out, sub, day + ".jsonl.gz")
+        os.replace(p + ".part", p)
+    with gzip.open(os.path.join(out, "coverage", day + ".json.gz"), "wt") as f:
+        json.dump({"day": day, "lat0": LAT0, "lon0": LON0, "cell": CELL, "bands_ft": BANDS, "gap_s": GAP,
+                   "note": grid_note, "cells": grid}, f, separators=(",", ":"))
+    stats["download_mb"] = round(parts.bytes / 2**20)
+    stats["seconds"] = round(time.time() - t0)
+    with open(os.path.join(out, "stats", day + ".json"), "w") as f: json.dump(stats, f)
+    print(json.dumps(stats))
+
+if __name__ == "__main__":
+    main()

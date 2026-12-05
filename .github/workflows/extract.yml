@@ -1,0 +1,95 @@
+name: Extract month
+
+on:
+  push:
+    branches: [main]
+    paths: [queue.txt, scripts/**, .github/workflows/extract.yml]
+  schedule:
+    - cron: "17 */3 * * *"   # every 3 hours: picks up the next queued month, if any
+  workflow_dispatch:
+
+concurrency:
+  group: extract
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      month: ${{ steps.plan.outputs.month }}
+      days: ${{ steps.plan.outputs.days }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/plan.py
+
+  extract:
+    needs: plan
+    if: needs.plan.outputs.month != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        day: ${{ fromJson(needs.plan.outputs.days) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract ${{ matrix.day }}
+        run: |
+          for i in 1 2 3; do
+            python3 -I scripts/extract.py "${{ matrix.day }}" out && exit 0
+            echo "attempt $i failed"; rm -rf out; sleep $((60 * i))
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: day-${{ matrix.day }}
+          path: out/
+          retention-days: 3
+
+  publish:
+    needs: [plan, extract]
+    if: always() && needs.plan.outputs.month != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          pattern: day-*
+          merge-multiple: true
+      - name: Package and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MONTH: ${{ needs.plan.outputs.month }}
+          DAYS: ${{ needs.plan.outputs.days }}
+        run: |
+          set -e
+          mkdir -p out/stats rel
+          python3 - <<'PY'
+          import json, os, glob
+          month, days = os.environ["MONTH"], json.loads(os.environ["DAYS"])
+          stats = [json.load(open(f)) for f in sorted(glob.glob("out/stats/*.json"))]
+          got = {s["day"] for s in stats}
+          missing = [d for d in days if d not in got]
+          tot = lambda k: sum(s.get(k, 0) for s in stats)
+          notes = [f"adsb.lol globe_history extract for {month} (ODbL 1.0, data from adsb.lol feeders).", "",
+                   f"Days: {len(got)} of {len(days)}" + (f" (missing: {', '.join(missing)})" if missing else ""),
+                   f"AW139 traces worldwide: {tot('a139')} (Australia: {tot('a139_au')})",
+                   f"NSW/ACT helicopter traces: {tot('heli_nswact')}; NSW/ACT traces in coverage grid: {tot('in_nswact')}",
+                   f"Archive streamed: {tot('download_mb')/1024:.1f} GB in {tot('seconds')/3600:.1f} runner-hours"]
+          open("rel/notes.md", "w").write("\n".join(notes) + "\n")
+          json.dump({"month": month, "days": days, "missing": missing, "stats": stats}, open(f"rel/{month}-stats.json", "w"))
+          PY
+          for sub in a139 heli-nswact coverage; do
+            [ -d "out/$sub" ] && tar -cf "rel/${MONTH}-${sub}.tar" -C out "$sub"
+          done
+          ls -la rel
+          gh release create "month-${MONTH}" rel/*.tar "rel/${MONTH}-stats.json" \
+            --repo "$GITHUB_REPOSITORY" --title "Extract ${MONTH}" --notes-file rel/notes.md

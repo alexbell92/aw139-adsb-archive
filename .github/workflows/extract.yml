@@ -21,6 +21,7 @@ jobs:
     outputs:
       month: ${{ steps.plan.outputs.month }}
       days: ${{ steps.plan.outputs.days }}
+      patch: ${{ steps.plan.outputs.patch }}
     steps:
       - uses: actions/checkout@v4
       - id: plan
@@ -60,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           path: out
           pattern: day-*
@@ -69,27 +71,48 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MONTH: ${{ needs.plan.outputs.month }}
           DAYS: ${{ needs.plan.outputs.days }}
+          PATCH: ${{ needs.plan.outputs.patch }}
         run: |
           set -e
           mkdir -p out/stats rel
+          if [ "$PATCH" = "true" ]; then
+            gh release download "month-${MONTH}" --repo "$GITHUB_REPOSITORY" --pattern "${MONTH}-stats.json" --dir prev
+          fi
           python3 - <<'PY'
           import json, os, glob
-          month, days = os.environ["MONTH"], json.loads(os.environ["DAYS"])
+          month, days, patch = os.environ["MONTH"], json.loads(os.environ["DAYS"]), os.environ["PATCH"] == "true"
           stats = [json.load(open(f)) for f in sorted(glob.glob("out/stats/*.json"))]
+          prev = json.load(open(f"prev/{month}-stats.json")) if patch else None
+          if prev:
+              # retry of missing days: merge with what was already published
+              got_now = {s["day"] for s in stats}
+              all_days = prev["days"]
+              stats = [s for s in prev["stats"] if s["day"] not in got_now] + stats
+          else:
+              all_days = days
           got = {s["day"] for s in stats}
-          missing = [d for d in days if d not in got]
+          missing = [d for d in all_days if d not in got]
           tot = lambda k: sum(s.get(k, 0) for s in stats)
           notes = [f"adsb.lol globe_history extract for {month} (ODbL 1.0, data from adsb.lol feeders).", "",
-                   f"Days: {len(got)} of {len(days)}" + (f" (missing: {', '.join(missing)})" if missing else ""),
+                   f"Days: {len(got)} of {len(all_days)}" + (f" (missing: {', '.join(missing)})" if missing else ""),
                    f"AW139 traces worldwide: {tot('a139')} (Australia: {tot('a139_au')})",
                    f"NSW/ACT helicopter traces: {tot('heli_nswact')}; NSW/ACT traces in coverage grid: {tot('in_nswact')}",
-                   f"Archive streamed: {tot('download_mb')/1024:.1f} GB in {tot('seconds')/3600:.1f} runner-hours"]
+                   f"Archive streamed: {tot('download_mb')/1024:.1f} GB in {tot('seconds')/3600:.1f} runner-hours",
+                   "", "Retried days are in the *-patch-N.tar assets; unpack them alongside the main tars."]
           open("rel/notes.md", "w").write("\n".join(notes) + "\n")
-          json.dump({"month": month, "days": days, "missing": missing, "stats": stats}, open(f"rel/{month}-stats.json", "w"))
+          retries = (prev.get("retries", 0) + 1) if prev else 0
+          json.dump({"month": month, "days": all_days, "missing": missing, "retries": retries, "stats": stats}, open(f"rel/{month}-stats.json", "w"))
+          open("rel/suffix", "w").write(f"-patch-{retries}" if prev else "")
           PY
+          SUFFIX=$(cat rel/suffix); rm rel/suffix
           for sub in a139 heli-nswact coverage; do
-            [ -d "out/$sub" ] && tar -cf "rel/${MONTH}-${sub}.tar" -C out "$sub"
+            [ -d "out/$sub" ] && tar -cf "rel/${MONTH}-${sub}${SUFFIX}.tar" -C out "$sub"
           done
           ls -la rel
-          gh release create "month-${MONTH}" rel/*.tar "rel/${MONTH}-stats.json" \
-            --repo "$GITHUB_REPOSITORY" --title "Extract ${MONTH}" --notes-file rel/notes.md
+          if [ "$PATCH" = "true" ]; then
+            gh release upload "month-${MONTH}" rel/*.tar "rel/${MONTH}-stats.json" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "month-${MONTH}" --repo "$GITHUB_REPOSITORY" --notes-file rel/notes.md
+          else
+            gh release create "month-${MONTH}" rel/*.tar "rel/${MONTH}-stats.json" \
+              --repo "$GITHUB_REPOSITORY" --title "Extract ${MONTH}" --notes-file rel/notes.md
+          fi

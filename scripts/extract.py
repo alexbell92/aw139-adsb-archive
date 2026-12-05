@@ -105,7 +105,7 @@ def main():
     t0 = time.time()
     parts = Parts(urls)
     stats = {"day": day, "release": urls[0].rsplit("/", 1)[-1].rsplit(".tar", 1)[0], "traces": 0, "a139": 0,
-             "a139_au": 0, "heli_nswact": 0, "in_nswact": 0}
+             "a139_au": 0, "heli_nswact": 0, "in_nswact": 0, "bad_files": 0}
     grid = {}
     wa = gzip.open(os.path.join(out, "a139", day + ".jsonl.gz.part"), "wt", encoding="utf-8")
     wh = gzip.open(os.path.join(out, "heli-nswact", day + ".jsonl.gz.part"), "wt", encoding="utf-8")
@@ -113,8 +113,12 @@ def main():
         for m in tar:
             if not m.isfile() or "trace_full_" not in m.name: continue
             raw = tar.extractfile(m).read()
-            try: d = json.loads(gzip.decompress(raw))
-            except OSError: d = json.loads(raw)
+            try:
+                try: d = json.loads(gzip.decompress(raw))
+                except OSError: d = json.loads(raw)
+            except (EOFError, ValueError, OSError):
+                stats["bad_files"] += 1   # the odd truncated trace file in the archive
+                continue
             stats["traces"] += 1
             tr = d.get("trace") or []
             is139 = d.get("t") == "A139"

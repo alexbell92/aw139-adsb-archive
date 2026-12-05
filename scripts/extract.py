@@ -12,6 +12,7 @@ Usage: extract.py DAY(YYYY-MM-DD) OUT_DIR
 """
 import gzip, io, json, math, os, re, sys, tarfile, time, urllib.request
 
+EXTRACT_VERSION = 2  # bump when outputs change; the workflow re-extracts months published by an older version
 UA = {"User-Agent": "aw139-adsb-archive/1.0 (+https://github.com/alexbell92/aw139-adsb-archive)"}
 # NSW + ACT bounding box (a little generous at the edges)
 LAT0, LAT1, LON0, LON1 = -37.6, -28.0, 140.9, 154.0
@@ -118,7 +119,7 @@ def main():
     urls = release_urls(day)
     t0 = time.time()
     parts = Parts(urls)
-    stats = {"day": day, "release": urls[0].rsplit("/", 1)[-1].rsplit(".tar", 1)[0], "traces": 0, "a139": 0,
+    stats = {"version": EXTRACT_VERSION, "day": day, "release": urls[0].rsplit("/", 1)[-1].rsplit(".tar", 1)[0], "traces": 0, "a139": 0,
              "a139_au": 0, "heli_nswact": 0, "in_nswact": 0, "bad_files": 0}
     grid = {}
     wa = gzip.open(os.path.join(out, "a139", day + ".jsonl.gz.part"), "wt", encoding="utf-8")

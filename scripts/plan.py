@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pick the next job. First, retry missing days of an already-published month (up to 3 retries per month); otherwise
+"""Pick the next job. First, retry missing days of an already-published month (one retry per month); otherwise
 the first line of queue.txt (YYYY-MM) with no 'month-YYYY-MM' release yet.
 Writes month=..., days=[...] (JSON) and patch=true|false to $GITHUB_OUTPUT.
 Days are those with an adsb.lol release, before today (UTC)."""
@@ -50,7 +50,7 @@ for m in queued:
         # outputs changed since this month was published: delete it and extract it again
         subprocess.run(["gh", "release", "delete", f"month-{m}", "--repo", os.environ["GITHUB_REPOSITORY"], "--yes", "--cleanup-tag"], check=True)
         month, days = m, days_in(m); break
-    if miss and retries < 3:
+    if miss and retries < 1:   # Alex: a day that fails twice is skipped; move on to the next month
         month, days, patch = m, miss, True; break
 print("month:", month or "(queue empty)", "days:", len(days), "patch:", patch)
 with open(os.environ["GITHUB_OUTPUT"], "a") as f:

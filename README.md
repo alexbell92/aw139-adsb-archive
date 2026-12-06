@@ -3,7 +3,7 @@
 Small, analysis-ready extracts of the [adsb.lol globe_history](https://github.com/adsblol/globe_history_2026) daily
 archive, built on GitHub Actions so nothing large is downloaded anywhere else.
 
-Each month is published as a release (`month-YYYY-MM`) with:
+Each month is published as a release (`month-YYYY-MM`), and each week as `week-YYYY-MM-DD` (that day and the 6 after it), with:
 
 | File | Contents |
 | --- | --- |

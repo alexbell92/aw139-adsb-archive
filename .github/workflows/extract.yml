@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       month: ${{ steps.plan.outputs.month }}
+      tag: ${{ steps.plan.outputs.tag }}
       days: ${{ steps.plan.outputs.days }}
       patch: ${{ steps.plan.outputs.patch }}
     steps:
@@ -71,13 +72,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MONTH: ${{ needs.plan.outputs.month }}
+          TAG: ${{ needs.plan.outputs.tag }}
           DAYS: ${{ needs.plan.outputs.days }}
           PATCH: ${{ needs.plan.outputs.patch }}
         run: |
           set -e
           mkdir -p out/stats rel
           if [ "$PATCH" = "true" ]; then
-            gh release download "month-${MONTH}" --repo "$GITHUB_REPOSITORY" --pattern "${MONTH}-stats.json" --dir prev
+            gh release download "${TAG}" --repo "$GITHUB_REPOSITORY" --pattern "${MONTH}-stats.json" --dir prev
           fi
           python3 - <<'PY'
           import json, os, glob
@@ -112,10 +114,10 @@ jobs:
           ls -la rel
           if [ "$PATCH" = "true" ]; then
             # (a retry where every day failed again still uploads the stats, so its retry count goes up and it stops)
-            gh release upload "month-${MONTH}" $(ls rel/*.tar 2>/dev/null) "rel/${MONTH}-stats.json" --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "month-${MONTH}" --repo "$GITHUB_REPOSITORY" --notes-file rel/notes.md
+            gh release upload "${TAG}" $(ls rel/*.tar 2>/dev/null) "rel/${MONTH}-stats.json" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "${TAG}" --repo "$GITHUB_REPOSITORY" --notes-file rel/notes.md
           else
-            gh release create "month-${MONTH}" rel/*.tar "rel/${MONTH}-stats.json" \
+            gh release create "${TAG}" rel/*.tar "rel/${MONTH}-stats.json" \
               --repo "$GITHUB_REPOSITORY" --title "Extract ${MONTH}" --notes-file rel/notes.md
           fi
 

@@ -111,13 +111,21 @@ jobs:
           done
           ls -la rel
           if [ "$PATCH" = "true" ]; then
-            gh release upload "month-${MONTH}" rel/*.tar "rel/${MONTH}-stats.json" --repo "$GITHUB_REPOSITORY" --clobber
+            # (a retry where every day failed again still uploads the stats, so its retry count goes up and it stops)
+            gh release upload "month-${MONTH}" $(ls rel/*.tar 2>/dev/null) "rel/${MONTH}-stats.json" --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "month-${MONTH}" --repo "$GITHUB_REPOSITORY" --notes-file rel/notes.md
           else
             gh release create "month-${MONTH}" rel/*.tar "rel/${MONTH}-stats.json" \
               --repo "$GITHUB_REPOSITORY" --title "Extract ${MONTH}" --notes-file rel/notes.md
           fi
-      - name: Start the next queued month now (GitHub's hourly schedule is unreliable)
-        env:
+
+  next:
+    # Start the next queued month straight away (GitHub's hourly schedule is unreliable). Only after a successful
+    # publish, which records the try, so a broken day can't loop; the hourly schedule is the fallback.
+    needs: [plan, publish]
+    if: always() && needs.plan.outputs.month != '' && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run extract.yml --repo "$GITHUB_REPOSITORY" --ref main

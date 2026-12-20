@@ -8,9 +8,14 @@ Days are those with an adsb.lol release, before today (UTC)."""
 import json, os, re, subprocess, sys, time, urllib.request
 
 def releases_done():
-    out = subprocess.run(["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=100", "--jq", ".[].tag_name"],
-                         capture_output=True, text=True, check=True).stdout
-    return set(out.split())
+    # page by page: more than 100 releases once the 2023-24 backfill is in
+    tags, page = set(), 1
+    while True:
+        out = subprocess.run(["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=100&page={page}", "--jq", ".[].tag_name"],
+                             capture_output=True, text=True, check=True).stdout.split()
+        tags |= set(out)
+        if len(out) < 100: return tags
+        page += 1
 
 def tag_of(block):
     return ("week-" if len(block) == 10 else "month-") + block
